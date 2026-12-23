@@ -1,24 +1,12 @@
 import { NextResponse } from "next/server";
-import { normalizeServerUrl } from "@bubbles/shared";
+import { ApiError, normalizeServerUrl, ping } from "@bubbles/shared";
 import { clearConnection, setConnection } from "@/lib/session";
 
-/**
- * Validate credentials and store them.
- *
- * The `/ping` check runs here on the server rather than in the browser so that
- * a misconfigured CORS policy surfaces as a clear setup error instead of an
- * opaque network failure.
- */
 export async function POST(request: Request) {
-  let body: { serverUrl?: string; password?: string };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
-  }
-
-  const { serverUrl, password } = body;
-  if (!serverUrl?.trim() || !password?.trim()) {
+  const body = await request.json().catch(() => null);
+  const { serverUrl, password } = body ?? {};
+  if (typeof serverUrl !== "string" || !serverUrl.trim() ||
+      typeof password !== "string" || !password.trim()) {
     return NextResponse.json(
       { error: "Server URL and password are both required." },
       { status: 400 },
@@ -32,37 +20,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "That server URL is not valid." }, { status: 400 });
   }
 
-  const url = new URL(`${origin}/api/v1/ping`);
-  url.searchParams.set("guid", password);
-
-  let res: Response;
+  const connection = { serverUrl: origin, password };
   try {
-    res = await fetch(url, {
-      headers: {
-        "ngrok-skip-browser-warning": "true",
-        skip_zrok_interstitial: "true",
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
+    if (!(await ping(connection, AbortSignal.timeout(15_000)))) {
+      return NextResponse.json({ error: "Expected a BlueBubbles ping response." }, { status: 502 });
+    }
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      return NextResponse.json({ error: "Incorrect server password." }, { status: 401 });
+    }
     return NextResponse.json(
-      { error: "Could not reach that server. Check the URL and that the server is running." },
+      { error: "Could not verify BlueBubbles. Check the URL and server." },
       { status: 502 },
     );
   }
 
-  if (res.status === 401 || res.status === 403) {
-    return NextResponse.json({ error: "Incorrect server password." }, { status: 401 });
-  }
-  if (res.status !== 200) {
-    return NextResponse.json(
-      { error: `Server responded with status ${res.status}.` },
-      { status: 502 },
-    );
-  }
-
-  await setConnection({ serverUrl: origin, password });
-  return NextResponse.json({ serverUrl: origin });
+  const cacheId = await setConnection(connection);
+  return NextResponse.json({ serverUrl: origin, cacheId });
 }
 
 export async function DELETE() {

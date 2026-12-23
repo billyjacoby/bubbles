@@ -1,10 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { changeSession } from "@/lib/persister";
 import { useState, type FormEvent } from "react";
 
 export function SetupForm({ initialServerUrl }: { initialServerUrl?: string }) {
-  const router = useRouter();
   const [serverUrl, setServerUrl] = useState(initialServerUrl ?? "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -28,8 +27,9 @@ export function SetupForm({ initialServerUrl }: { initialServerUrl?: string }) {
         return;
       }
 
-      router.replace("/chats");
-      router.refresh();
+      const { cacheId } = await res.json();
+      await changeSession(cacheId);
+      window.location.replace("/chats");
     } catch {
       setError("Something went wrong while connecting.");
     } finally {

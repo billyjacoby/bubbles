@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "verify": "node --import ./scripts/register-alias.mjs scripts/verify-conversations.mjs",
+    "verify": "node --import ./scripts/register-alias.mjs scripts/verify-conversations.mjs && node --import ./scripts/register-alias.mjs --test test/*.test.mjs",
     "diagnose": "node --import ./scripts/register-alias.mjs scripts/diagnose.mjs",
     "diagnose:chatlist": "node --import ./scripts/register-alias.mjs scripts/diagnose-chatlist.mjs"
   },
@@ -34,6 +34,7 @@
     "babel-plugin-react-compiler": "1.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.4",
+    "fake-indexeddb": "^6.2.9",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

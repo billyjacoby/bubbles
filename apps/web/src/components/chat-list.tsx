@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
+import { changeSession } from "@/lib/persister";
 import { useMemo, useState } from "react";
 import {
   LogOut,
@@ -315,12 +316,17 @@ function ChatRow({
 }
 
 function DisconnectButton() {
-  const router = useRouter();
+  const [failed, setFailed] = useState(false);
 
   async function disconnect() {
-    await fetch("/api/session", { method: "DELETE" });
-    router.replace("/setup");
-    router.refresh();
+    try {
+      const response = await fetch("/api/session", { method: "DELETE" });
+      if (!response.ok) throw new Error("Disconnect failed");
+      await changeSession(null);
+      window.location.replace("/setup");
+    } catch {
+      setFailed(true);
+    }
   }
 
   return (
@@ -331,7 +337,7 @@ function DisconnectButton() {
       aria-label="Disconnect from server"
       className="rounded-md p-1 text-muted hover:bg-surface-hover hover:text-foreground"
     >
-      <LogOut className="size-4" aria-hidden />
+      {failed ? <span role="alert">Disconnect failed. Retry</span> : <LogOut className="size-4" aria-hidden />}
     </button>
   );
 }

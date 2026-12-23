@@ -90,6 +90,9 @@ provide or override connection details:
 pnpm tui -- --server https://bluebubbles.example.com --password 'secret'
 ```
 
+Changing the server origin requires a password for that origin. Editing the
+server field during setup clears the prefilled password.
+
 Environment variables override saved values too:
 
 ```bash
@@ -102,7 +105,9 @@ Use `Tab`, `h`/`l`, or the left/right arrows to switch between the conversation
 and message panes. `j`/`k` or the up/down arrows select chats on the left and
 scroll message history on the right.
 Use `Enter` or `i` to compose, `Escape` to return to message navigation, `r` to
-refresh, and `q` to quit.
+refresh, and `q` to quit. Drafts stay in their own conversations until you
+quit. If a send fails after you start another draft, use `Ctrl+R` in that
+chat's composer to switch between the two. Check delivery before resending.
 Click either pane to focus it, click a conversation to open it, and use the
 mouse wheel over either pane to navigate its list.
 Incoming messages update over Socket.IO. Outgoing iMessages render blue and SMS
@@ -162,14 +167,9 @@ The app ships a web manifest (`apps/web/src/app/manifest.ts`), icons, and a serv
 worker, so it installs as a standalone desktop app. Install from the browser's
 address bar; it opens in its own window at `/chats`.
 
-The service worker (`apps/web/public/sw.js`) is deliberately narrow — **app shell and
-static assets only**. Message data is already cached in IndexedDB by React
-Query, and caching it twice would risk serving a stale conversation from a layer
-that knows nothing about the sync watermark. It never touches cross-origin
-requests (your BlueBubbles server) or `/api/*` (session credentials).
-
-It registers in production builds only; in development a cached shell masks code
-changes. Bump `VERSION` in `apps/web/public/sw.js` to force old caches out.
+The production service worker caches static assets only. Authenticated pages
+include connection details, so opening the app offline shows a generic offline
+page. The worker discards previously cached pages when it activates.
 
 Icons are generated procedurally, with no image-library dependency:
 
@@ -208,15 +208,11 @@ from the pin list, and reappears in place once the feed reaches it.
 
 ## Caching and sync
 
-The app is built to be installed as a desktop PWA, so a cold start must not
-refetch the world.
-
-**The cache is persisted to IndexedDB.** The whole React Query cache is
-dehydrated into IndexedDB (`apps/web/src/lib/persister.ts`) and restored on load, so a
-reload paints from cache immediately. IndexedDB rather than localStorage: a
-conversation window plus contact avatars runs to several megabytes, past
-localStorage's ~5MB ceiling, and structured clones avoid a JSON round-trip on
-every write.
+**The web query cache is scoped to one sign-in.** A random ID in the session
+cookie associates the React Query snapshot in IndexedDB with that session.
+Disconnecting clears the snapshot. Other open tabs reload when the session
+changes. Sessions created before this change work in memory until you sign
+in again. Theme, sidebar width, and pins remain browser preferences.
 
 **Queries do not refetch on a timer.** `staleTime` defaults to `Infinity`, with
 `gcTime` at 24 hours — a query garbage-collected from memory would be dropped
@@ -224,12 +220,11 @@ from the next write to disk, so `gcTime` must outlive what you want persisted.
 Freshness comes from two places instead: the socket while connected, and a delta
 sync on load.
 
-**Delta sync is row-ID based.** `apps/web/src/hooks/use-delta-sync.ts` reads the highest
-row ID in the cached feed and asks only for messages above it, using the raw-SQL
-`where` clause the server exposes on `/message/query`. Row ID rather than a
-timestamp because it is monotonic: messages sharing a millisecond cannot be
-skipped, and a server clock adjustment cannot make the window miss anything.
-A timestamp window is the fallback when row IDs are absent.
+**Delta sync is row-ID based.** The clients page through the newest-first
+results above the last completed REST position. They advance that position
+only after the entire batch arrives. Socket events and optimistic sends can
+update the display without skipping missed messages on the next sync.
+When row IDs are unavailable, clients use a timestamp instead.
 
 Note the field name: **`/message/query` serialises the chat.db row ID as
 `originalROWID`, not `ROWID`**, while the `where` clause filters on the SQL
@@ -237,15 +232,10 @@ column `message.ROWID`. Same underlying value, two names — `messageRowId()` in
 `packages/shared/src/sync.ts` reads whichever is present. Measured against a real server, a
 delta returned 24 messages in 117ms where the full window is 1000 in ~1s.
 
-It runs once restoration completes, and again on every socket reconnect — a
-dropped connection is exactly when messages get missed. Optimistic messages are
-excluded from the watermark, or a failed send would pin it to a bogus value.
-
-Cold start, in order:
-
-1. IndexedDB cache restores; conversations and threads render.
-2. Delta sync pulls messages above the cached row ID.
-3. The socket connects and takes over live updates.
+Web catch-up runs after cache restoration or initial loading and again on
+socket reconnection. The TUI and notification listener also poll every ten
+seconds. The listener summarizes more than five missed notifications in
+one alert.
 
 Bump `CACHE_BUSTER` in `apps/web/src/lib/persister.ts` when the cached shape changes
 incompatibly; a mismatched buster discards the stored cache.
@@ -381,7 +371,7 @@ checks are skipped when none are available, so it is always safe to run.
 Working: chat list with live updates, search and pinning, contact names and
 photos, message thread with pagination, sending text, typing indicators, read
 receipts, attachment rendering, tapback display, replies, edits and unsends.
-Installable as a desktop PWA with offline shell and persisted cache.
+Installable as a desktop PWA with a static offline page and a session-scoped cache.
 
 Not yet built: attachment upload, sending tapbacks/effects/mentions from the UI,
 group management, FaceTime, scheduled messages, server-side search, push

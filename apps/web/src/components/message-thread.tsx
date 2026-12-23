@@ -108,8 +108,25 @@ export function MessageThread({
   }, [chatGuid, scrollToBottom]);
 
   useEffect(() => {
-    if (messageCount > 0) markRead();
-  }, [chatGuid, latestGuid, messageCount, markRead]);
+    const el = scrollRef.current;
+    if (!el || !latestGuid) return;
+    function acknowledge() {
+      if (!el || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) return;
+      cleanup();
+      markRead();
+    }
+    function cleanup() {
+      el?.removeEventListener("scroll", acknowledge);
+      document.removeEventListener("visibilitychange", acknowledge);
+      window.removeEventListener("focus", acknowledge);
+    }
+    el.addEventListener("scroll", acknowledge);
+    document.addEventListener("visibilitychange", acknowledge);
+    window.addEventListener("focus", acknowledge);
+    acknowledge();
+    return cleanup;
+  }, [chatGuid, latestGuid, markRead]);
 
   return (
     <div

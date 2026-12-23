@@ -9,7 +9,7 @@ export default async function ChatsLayout({ children }: LayoutProps<"/chats">) {
   if (!connection) redirect("/setup");
 
   return (
-    <QueryProvider>
+    <QueryProvider key={connection.cacheId} cacheId={connection.cacheId}>
       {/*
         The password is read from the httpOnly cookie here and handed to the
         client so it can call the BlueBubbles server directly. Swapping to a

@@ -74,7 +74,7 @@ export function MessageBubble({
       ) : null}
 
       <div className={cn("relative max-w-[70%]", reactions.length > 0 && "mt-3")}>
-        {attachments.length > 0 ? (
+        {!unsent && attachments.length > 0 ? (
           <div
             className={cn(
               "mb-1 flex flex-col gap-1",
@@ -101,7 +101,7 @@ export function MessageBubble({
               isTail && (fromMe ? "rounded-br-md" : "rounded-bl-md"),
             )}
           >
-            {message.subject ? (
+            {!unsent && message.subject ? (
               <span className="block font-semibold">{message.subject}</span>
             ) : null}
             {unsent ? "This message was unsent" : text}

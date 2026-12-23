@@ -14,7 +14,7 @@
     "tui": "pnpm --filter @bubbles/shared build && pnpm --filter @bubbles/tui start",
     "notify": "pnpm --filter @bubbles/shared build && pnpm --filter @bubbles/tui notify",
     "lint": "pnpm --filter @bubbles/shared lint && pnpm --filter @bubbles/web lint && pnpm --filter @bubbles/tui lint && pnpm --filter @bubbles/omarchy lint",
-    "verify": "pnpm --filter @bubbles/shared build && pnpm --filter @bubbles/web verify",
+    "verify": "pnpm --filter @bubbles/shared build && pnpm --filter @bubbles/web verify && pnpm --filter @bubbles/tui test",
     "diagnose": "pnpm --filter @bubbles/web diagnose",
     "diagnose:chatlist": "pnpm --filter @bubbles/web diagnose:chatlist"
   }

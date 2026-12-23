@@ -85,7 +85,7 @@ export function ChatView({ chatGuid }: { chatGuid: string }) {
       </header>
 
       <MessageThread chatGuid={chatGuid} service={service} />
-      <Composer chatGuid={chatGuid} service={service} />
+      <Composer key={chatGuid} chatGuid={chatGuid} service={service} />
     </>
   );
 }

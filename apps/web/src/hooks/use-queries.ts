@@ -4,7 +4,6 @@ import { useMemo } from "react";
 import {
   useInfiniteQuery,
   useQuery,
-  type InfiniteData,
 } from "@tanstack/react-query";
 import {
   getChatMessages,
@@ -12,7 +11,7 @@ import {
   queryRecentMessages,
 } from "@bubbles/shared";
 import { queryKeys } from "@/lib/query-keys";
-import { flattenFeed } from "@/lib/cache";
+import { flattenFeed, messagePage, nextOffset, type MessagePage, type MessagePages } from "@/lib/cache";
 import {
   partitionPins,
   deriveConversations,
@@ -21,7 +20,6 @@ import {
 import { useConnection } from "@/components/connection-provider";
 import { useUiStore } from "@/store/ui-store";
 import { usePinStore } from "@/store/pin-store";
-import type { Message } from "@bubbles/shared";
 
 /**
  * Messages pulled per page of the conversation feed.
@@ -53,20 +51,19 @@ export function useConversationFeed() {
   const conn = useConnection();
 
   return useInfiniteQuery<
-    Message[],
+    MessagePage,
     Error,
-    InfiniteData<Message[], number>,
+    MessagePages,
     readonly unknown[],
     number
   >({
     queryKey: queryKeys.conversations,
     initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      queryRecentMessages(conn, { offset: pageParam, limit: FEED_PAGE_SIZE }),
-    getNextPageParam: (lastPage, allPages) =>
-      lastPage.length < FEED_PAGE_SIZE
-        ? undefined
-        : allPages.length * FEED_PAGE_SIZE,
+    queryFn: async ({ pageParam }) => messagePage(
+      await queryRecentMessages(conn, { offset: pageParam, limit: FEED_PAGE_SIZE }),
+      FEED_PAGE_SIZE,
+    ),
+    getNextPageParam: nextOffset,
   });
 }
 
@@ -126,25 +123,23 @@ export function useMessages(chatGuid: string | null) {
   const conn = useConnection();
 
   return useInfiniteQuery<
-    Message[],
+    MessagePage,
     Error,
-    InfiniteData<Message[], number>,
+    MessagePages,
     readonly unknown[],
     number
   >({
     queryKey: queryKeys.messages(chatGuid ?? ""),
     enabled: Boolean(chatGuid),
     initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      getChatMessages(conn, chatGuid!, {
+    queryFn: async ({ pageParam }) => messagePage(
+      await getChatMessages(conn, chatGuid!, {
         offset: pageParam,
         limit: MESSAGE_PAGE_SIZE,
         sort: "DESC",
       }),
-    getNextPageParam: (lastPage, allPages) =>
-      // A short page means we have reached the start of the conversation.
-      lastPage.length < MESSAGE_PAGE_SIZE
-        ? undefined
-        : allPages.length * MESSAGE_PAGE_SIZE,
+      MESSAGE_PAGE_SIZE,
+    ),
+    getNextPageParam: nextOffset,
   });
 }

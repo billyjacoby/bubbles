@@ -3,7 +3,8 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { connectSocket, type MessageEvent } from "@bubbles/shared";
-import { upsertFeedMessage, upsertMessage } from "@/lib/cache";
+import { queryKeys } from "@/lib/query-keys";
+import { flattenFeed, upsertFeedMessage, upsertMessage, type MessagePages } from "@/lib/cache";
 import { useConnection } from "@/components/connection-provider";
 import { useUiStore } from "@/store/ui-store";
 import { isReaction } from "@bubbles/shared";
@@ -20,8 +21,24 @@ export function useRealtimeSync(): void {
 
   useEffect(() => {
     const applyMessage = (message: MessageEvent, isNew: boolean) => {
-      const chatGuid = message.chats?.[0]?.guid;
-      if (!chatGuid) return;
+      if (!message.chats?.length) {
+        const feed = client.getQueryData<MessagePages>(queryKeys.conversations);
+        const cached = flattenFeed(feed).find((m) => m.guid === message.guid);
+        if (cached?.chats?.length) {
+          message = { ...cached, ...message, chats: cached.chats };
+        } else {
+          // An edit to an older row cannot be recovered by querying new rows.
+          const threads = client.getQueriesData<MessagePages>({ queryKey: ["messages"] });
+          for (const [key, data] of threads) {
+            if (typeof key[1] === "string" && flattenFeed(data).some((m) => m.guid === message.guid)) {
+              upsertMessage(client, key[1], message);
+            }
+          }
+          if (isNew) void client.invalidateQueries({ queryKey: queryKeys.conversations });
+          return;
+        }
+      }
+      const chatGuid = message.chats![0].guid;
 
       upsertMessage(client, chatGuid, message);
 

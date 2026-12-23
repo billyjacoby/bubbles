@@ -1,7 +1,7 @@
 /**
  * Service worker for the Bubbles PWA.
  *
- * Scope is deliberately narrow: application shell and static assets only.
+ * Scope is deliberately narrow: static assets only.
  * Message data is already cached in IndexedDB by React Query, and caching it
  * twice would risk serving a stale conversation from a layer that knows nothing
  * about the sync watermark.
@@ -11,8 +11,7 @@
  *   - /api/* — session routes carry credentials.
  */
 
-const VERSION = "v1";
-const SHELL_CACHE = `bubbles-shell-${VERSION}`;
+const VERSION = "v2";
 const ASSET_CACHE = `bubbles-assets-${VERSION}`;
 
 const OFFLINE_HTML = `<!DOCTYPE html>
@@ -25,7 +24,7 @@ const OFFLINE_HTML = `<!DOCTYPE html>
   div { text-align:center; }
   p { color:#8e8e98; font-size:14px; }
 </style></head>
-<body><div><h1>Offline</h1><p>Bubbles will reconnect when your network returns.</p></div></body>
+<body><div><h1>Offline</h1><p>Reconnect to the network and reload Bubbles.</p></div></body>
 </html>`;
 
 self.addEventListener("install", (event) => {
@@ -39,7 +38,7 @@ self.addEventListener("activate", (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((key) => key.startsWith("bubbles-") && !key.endsWith(VERSION))
+          .filter((key) => key.startsWith("bubbles-") && key !== ASSET_CACHE)
           .map((key) => caches.delete(key)),
       );
       await self.clients.claim();
@@ -62,29 +61,18 @@ async function cacheFirst(request, cacheName) {
   if (hit) return hit;
 
   const response = await fetch(request);
-  if (response.ok) cache.put(request, response.clone());
+  if (response.ok && !response.redirected && !response.headers.get("Content-Type")?.includes("text/html")) {
+    await cache.put(request, response.clone()).catch(() => {});
+  }
   return response;
 }
 
-/**
- * Fresh when possible, cached when not.
- *
- * Used for navigations so a launched PWA always shows the newest shell while
- * online, but still opens without a network.
- */
-async function networkFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
+// Navigations can contain serialized connection credentials. Never put
+// their HTML into Cache Storage, even when the server returns HTTP 200.
+async function navigate(request) {
   try {
-    const response = await fetch(request);
-    if (response.ok) cache.put(request, response.clone());
-    return response;
+    return await fetch(request);
   } catch {
-    const hit = await cache.match(request);
-    if (hit) return hit;
-
-    const shell = await cache.match("/chats");
-    if (shell) return shell;
-
     return new Response(OFFLINE_HTML, {
       status: 503,
       headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -110,6 +98,6 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request, SHELL_CACHE));
+    event.respondWith(navigate(request));
   }
 });

@@ -5,7 +5,8 @@ import { useMutation } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { makeTempGuid, resolveSendMethod, sendText } from "@bubbles/shared";
 import { markChatRead, setTyping } from "@bubbles/shared";
-import { upsertFeedMessage, upsertMessage } from "@/lib/cache";
+import { queryKeys } from "@/lib/query-keys";
+import { flattenFeed, upsertFeedMessage, upsertMessage, type MessagePages } from "@/lib/cache";
 import { useConnection } from "@/components/connection-provider";
 import { useServerInfo, useChat } from "@/hooks/use-queries";
 import { useUiStore } from "@/store/ui-store";
@@ -29,7 +30,7 @@ export function useSendMessage(chatGuid: string) {
 
       const method = resolveSendMethod(
         { selectedMessageGuid: replyToGuid },
-        Boolean(serverInfo?.private_api),
+        Boolean(serverInfo?.private_api && serverInfo.helper_connected !== false),
       );
 
       // Render the bubble immediately; the socket echo or the HTTP response
@@ -62,6 +63,10 @@ export function useSendMessage(chatGuid: string) {
         upsertFeedMessage(client, reconciled);
         return saved;
       } catch (error) {
+        // A successful socket echo can beat a lost HTTP response.
+        const feed = client.getQueryData<MessagePages>(queryKeys.conversations);
+        const confirmed = flattenFeed(feed).find((m) => m.tempGuid === tempGuid && m.guid !== tempGuid);
+        if (confirmed) return confirmed;
         // Leave the bubble in place but flag it, so the text is not lost.
         const failed = { ...optimistic, error: 1 };
         upsertMessage(client, chatGuid, failed);
@@ -96,7 +101,7 @@ const TYPING_STOP_DELAY_MS = 5_000;
 export function useTypingIndicator(chatGuid: string | null) {
   const conn = useConnection();
   const { data: serverInfo } = useServerInfo();
-  const enabled = Boolean(serverInfo?.private_api) && Boolean(chatGuid);
+  const enabled = Boolean(serverInfo?.private_api && serverInfo.helper_connected !== false) && Boolean(chatGuid);
 
   const activeRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
