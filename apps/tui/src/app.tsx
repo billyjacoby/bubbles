@@ -7,7 +7,7 @@ import {
   connectSocket,
   conversationChat,
   deriveConversations,
-  deltaWindow,
+  advanceWindow,
   formatTime,
   getChatMessages,
   getContacts,
@@ -15,7 +15,7 @@ import {
   lookupContact,
   messageService,
   messageText,
-  queryMessagesSinceRowId,
+  queryMessageDelta,
   queryRecentMessages,
   resolveSendMethod,
   sendText,
@@ -25,6 +25,7 @@ import {
   type Message,
 } from "@bubbles/shared";
 import { emptyCache, saveCache, type TuiCache } from "./cache.js";
+import { blankDraft, changeDraft, cycleFailed, restoreFailed, type Drafts } from "./drafts.js";
 import { isMouseInput, useMouse } from "./use-mouse.js";
 
 const BLUE = "#5b8def";
@@ -86,7 +87,7 @@ function mergeThread(current: Message[], incoming: Message[]): Message[] {
   }
   return [...byGuid.values()].sort(
     (a, b) => (a.dateCreated ?? 0) - (b.dateCreated ?? 0),
-  );
+  ).slice(-500);
 }
 
 export function App({
@@ -101,10 +102,6 @@ export function App({
   const startingCache = initialCacheRef.current;
   const cacheRef = useRef(startingCache);
   const feedRef = useRef(startingCache.feed);
-  // Socket events update the visible feed immediately, but only REST results
-  // advance the sync watermark. This prevents one delivered socket event from
-  // hiding an earlier event that was missed during a disconnect.
-  const syncedFeedRef = useRef(startingCache.feed);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const selectedGuidRef = useRef<string | undefined>(undefined);
   const refreshingRef = useRef(false);
@@ -119,12 +116,12 @@ export function App({
   const [selectedGuid, setSelectedGuid] = useState<string | undefined>(
     startingConversationsRef.current[0]?.chat.guid,
   );
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [threads, setThreads] = useState(startingCache.threads);
   const [contacts, setContacts] = useState<ContactIndex>(() =>
     buildContactIndex(startingCache.contacts),
   );
   const [privateApi, setPrivateApi] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Drafts>(() => new Map());
   const [focusedPane, setFocusedPane] = useState<FocusedPane>("conversations");
   const [messageOffset, setMessageOffset] = useState(0);
   const [busy, setBusy] = useState(startingCache.feed.length === 0);
@@ -149,21 +146,31 @@ export function App({
     ? conversationChat(selectedConversation)
     : undefined;
   selectedGuidRef.current = selectedChat?.guid;
+  const messages = selectedChat ? threads[selectedChat.guid] ?? [] : [];
+  const composer = selectedChat ? drafts.get(selectedChat.guid) ?? blankDraft : blankDraft;
+  const draft = composer.text;
+  const editDraft = (edit: (text: string) => string) => {
+    if (!selectedChat) return;
+    setDrafts((all) => changeDraft(all, selectedChat.guid, (old) => ({ ...old, text: edit(old.text) })));
+  };
 
   const updateCache = useCallback(
     (update: (current: TuiCache) => TuiCache) => {
       const next = update(cacheRef.current);
       cacheRef.current = next;
+      setThreads(next.threads);
       saveQueueRef.current = saveQueueRef.current
         .catch(() => undefined)
-        .then(() => saveCache(connection, next))
+        .then(() => next === cacheRef.current ? saveCache(connection, next) : undefined)
         .catch(() => undefined);
     },
     [connection],
   );
 
   const acceptFeed = useCallback(
-    (incoming: Message[], replace = false) => {
+    (incoming: Message[], source: "live" | "refresh" | "delta" = "live") => {
+      const replace = source === "refresh";
+      if (!incoming.length && (!replace || !feedRef.current.length)) return;
       const next = replace
         ? [...incoming]
             .sort((a, b) => (b.dateCreated ?? 0) - (a.dateCreated ?? 0))
@@ -181,11 +188,6 @@ export function App({
         }
       }
 
-      const activeMessages = activeGuid ? byChat.get(activeGuid) : undefined;
-      if (activeMessages?.length) {
-        setMessages((current) => mergeThread(current, activeMessages));
-      }
-
       updateCache((cache) => {
         const threads = { ...cache.threads };
         for (const [guid, chatMessages] of byChat) {
@@ -193,7 +195,10 @@ export function App({
             threads[guid] = mergeThread(threads[guid] ?? [], chatMessages);
           }
         }
-        return { ...cache, feed: next, threads };
+        const cursor = source !== "live"
+          ? advanceWindow(replace ? { kind: "none" } : cache.cursor, incoming)
+          : cache.cursor;
+        return { ...cache, cursor, feed: next, threads };
       });
     },
     [updateCache],
@@ -211,36 +216,12 @@ export function App({
       do {
         refreshQueuedRef.current = false;
         forceRefreshQueuedRef.current = false;
-        const window = nextForceFull
-          ? { kind: "none" as const }
-          : deltaWindow(syncedFeedRef.current);
-        let incoming: Message[] = [];
-        const replace = nextForceFull || window.kind === "none";
-
-        if (window.kind === "rowId") {
-          let offset = 0;
-          let page: Message[];
-          do {
-            page = await queryMessagesSinceRowId(connection, window.startRowId, {
-              offset,
-              limit: 500,
-            });
-            incoming.push(...page);
-            offset += page.length;
-          } while (page.length === 500 && offset < 5000);
-        } else if (window.kind === "timestamp") {
-          incoming = await queryRecentMessages(connection, {
-            after: window.after,
-            limit: 750,
-          });
-        } else {
-          incoming = await queryRecentMessages(connection, { limit: 750 });
-        }
-
-        syncedFeedRef.current = replace
-          ? mergeFeed([], incoming)
-          : mergeFeed(syncedFeedRef.current, incoming);
-        acceptFeed(incoming, replace);
+        const cursor = cacheRef.current.cursor;
+        const replace = nextForceFull || cursor.kind === "none";
+        const incoming = replace
+          ? await queryRecentMessages(connection, { limit: 750 })
+          : await queryMessageDelta(connection, cursor);
+        acceptFeed(incoming, replace ? "refresh" : "delta");
         setStatus(
           incoming.length > 0 ? `synced · ${incoming.length} new` : "up to date",
         );
@@ -263,14 +244,16 @@ export function App({
   const loadThread = useCallback(
     async (guid: string) => {
       try {
-        const next = await getChatMessages(connection, guid, { limit: 100 });
-        const sorted = [...next].sort(
-          (a, b) => (a.dateCreated ?? 0) - (b.dateCreated ?? 0),
+        const snapshot = new Map(
+          cacheRef.current.threads[guid]?.map((message) => [message.guid, message]),
         );
-        if (selectedGuidRef.current === guid) {
-          setMessages((current) => mergeThread(sorted, current));
-        }
+        const next = await getChatMessages(connection, guid, { limit: 100 });
         updateCache((cache) => {
+          // Fresh fields replace cached values, except for socket changes
+          // that arrived while this particular request was in flight.
+          const current = cache.threads[guid] ?? [];
+          const changed = current.filter((m) => snapshot.get(m.guid) !== m);
+          const refreshed = mergeThread(mergeThread(current, next), changed);
           const retained = Object.fromEntries(
             Object.entries(cache.threads)
               .filter(([key]) => key !== guid)
@@ -280,7 +263,7 @@ export function App({
             ...cache,
             threads: {
               ...retained,
-              [guid]: mergeThread(sorted, cache.threads[guid] ?? []),
+              [guid]: refreshed,
             },
           };
         });
@@ -331,9 +314,8 @@ export function App({
   useEffect(() => {
     if (selectedChat) {
       setMessageOffset(0);
-      setMessages(cacheRef.current.threads[selectedChat.guid] ?? []);
       void loadThread(selectedChat.guid);
-    } else setMessages([]);
+    }
   }, [loadThread, selectedChat?.guid]);
 
   useEffect(() => {
@@ -348,19 +330,24 @@ export function App({
       },
       onUpdatedMessage: (message) => {
         if (message.chats?.length) acceptFeed([message]);
-        else void loadConversations();
+        else {
+          const known = feedRef.current.find((m) => m.guid === message.guid);
+          if (known?.chats?.length) acceptFeed([{ ...known, ...message, chats: known.chats }]);
+          else if (selectedGuidRef.current) void loadThread(selectedGuidRef.current);
+        }
       },
       onChatsChanged: () => void loadConversations(true),
     });
     return () => {
       socket.disconnect();
     };
-  }, [acceptFeed, connection, loadConversations]);
+  }, [acceptFeed, connection, loadConversations, loadThread]);
 
   const send = useCallback(async () => {
     const body = draft.trim();
     if (!body || !selectedChat) return;
-    setDraft("");
+    const guid = selectedChat.guid;
+    setDrafts((all) => changeDraft(all, guid, (old) => ({ ...old, text: "" })));
     setStatus("sending…");
     try {
       const sent = await sendText(connection, {
@@ -373,7 +360,7 @@ export function App({
       void loadConversations();
       setStatus("sent");
     } catch (error) {
-      setDraft(body);
+      setDrafts((all) => changeDraft(all, guid, (old) => restoreFailed(old, body)));
       setStatus(error instanceof Error ? error.message : "send failed");
     }
   }, [acceptFeed, connection, draft, loadConversations, loadThread, privateApi, selectedChat]);
@@ -396,11 +383,14 @@ export function App({
     if (composing) {
       if (key.escape) return setFocusedPane("messages");
       if (key.return) return void send();
+      if (key.ctrl && input === "r" && selectedChat) {
+        return setDrafts((all) => changeDraft(all, selectedChat.guid, cycleFailed));
+      }
       if (key.backspace || key.delete) {
-        return setDraft((value) => Array.from(value).slice(0, -1).join(""));
+        return editDraft((value) => Array.from(value).slice(0, -1).join(""));
       }
       if (!key.ctrl && !key.meta && input && !/\p{C}/u.test(input)) {
-        setDraft((value) => value + input);
+        editDraft((value) => value + input);
       }
       return;
     }
@@ -610,7 +600,11 @@ export function App({
         <Text>{draft}</Text>
         {composing && <Text inverse> </Text>}
       </Box>
-      <Text color={MUTED}> tab/←→/hl switch · ↑↓/jk navigate · enter/i compose · r refresh · q quit</Text>
+      <Text color={composer.failed.length ? "yellow" : MUTED}>
+        {composer.failed.length
+          ? " Unsent drafts · Ctrl+R in composer to switch drafts"
+          : " tab/←→/hl switch · ↑↓/jk navigate · enter/i compose · r refresh · q quit"}
+      </Text>
     </Box>
   );
 }

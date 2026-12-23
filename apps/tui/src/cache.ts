@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Connection, Message, ServerContact } from "@bubbles/shared";
+import type { Connection, DeltaWindow, Message, ServerContact } from "@bubbles/shared";
 import { configFile } from "./config.js";
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 
 export interface TuiCache {
+  cursor: DeltaWindow;
   feed: Message[];
   contacts: ServerContact[];
   contactsUpdatedAt: number;
@@ -19,7 +20,7 @@ interface CacheFile extends TuiCache {
 }
 
 export function emptyCache(): TuiCache {
-  return { feed: [], contacts: [], contactsUpdatedAt: 0, threads: {} };
+  return { cursor: { kind: "none" }, feed: [], contacts: [], contactsUpdatedAt: 0, threads: {} };
 }
 
 export function cacheFile(): string {
@@ -38,7 +39,7 @@ function parseCache(value: unknown, connection: Connection): TuiCache | undefine
   if (!value || typeof value !== "object") return undefined;
   const candidate = value as Partial<CacheFile>;
   if (
-    candidate.version !== CACHE_VERSION ||
+    (candidate.version !== CACHE_VERSION && candidate.version !== 1) ||
     candidate.connectionKey !== connectionKey(connection) ||
     !Array.isArray(candidate.feed) ||
     !Array.isArray(candidate.contacts) ||
@@ -54,6 +55,9 @@ function parseCache(value: unknown, connection: Connection): TuiCache | undefine
       .slice(-30),
   );
   return {
+    // Older caches mixed socket rows into the feed. Keep them available
+    // offline, then establish a safe cursor from a fresh REST page.
+    cursor: candidate.version === 1 ? { kind: "none" } : candidate.cursor ?? { kind: "none" },
     feed: candidate.feed.slice(0, 750),
     contacts: candidate.contacts,
     contactsUpdatedAt:

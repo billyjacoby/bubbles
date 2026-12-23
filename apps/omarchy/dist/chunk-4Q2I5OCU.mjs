@@ -7856,7 +7856,7 @@ async function request(conn, path, options = {}) {
       method,
       headers,
       body: payload,
-      signal
+      signal: signal ?? (formData ? void 0 : AbortSignal.timeout(3e4))
     });
   } catch {
     throw new ApiError("Could not reach the BlueBubbles server. Check the URL, that the server is running, and that it allows requests from this origin.", 0, "network");
@@ -7892,8 +7892,8 @@ var MESSAGE_WITH = [
   "message.messageSummaryInfo",
   "message.payloadData"
 ];
-async function ping(conn) {
-  const data = await requestData(conn, "/ping");
+async function ping(conn, signal) {
+  const data = await requestData(conn, "/ping", { signal });
   const message = typeof data === "string" ? data : data?.message;
   return message === "pong";
 }
@@ -7934,6 +7934,24 @@ async function queryMessagesSinceRowId(conn, startRowId, { offset = 0, limit = 5
 }
 function getChatMessages(conn, guid, { offset = 0, limit = 50, sort = "DESC", before, after } = {}) {
   return requestData(conn, `/chat/${encodeURIComponent(guid)}/message`, { query: { with: MESSAGE_WITH.join(","), sort, before, after, offset, limit } });
+}
+async function queryMessageDelta(conn, window2) {
+  const limit = 500;
+  const messages = /* @__PURE__ */ new Map();
+  for (let offset = 0; ; offset += limit) {
+    const page = window2.kind === "rowId" ? await queryMessagesSinceRowId(conn, window2.startRowId, { offset, limit }) : await queryRecentMessages(conn, {
+      after: window2.kind === "timestamp" ? window2.after : void 0,
+      offset,
+      limit
+    });
+    const previousSize = messages.size;
+    for (const message of page)
+      messages.set(message.guid, message);
+    if (page.length < limit)
+      return [...messages.values()];
+    if (messages.size === previousSize)
+      throw new Error("Message pagination made no progress.");
+  }
 }
 
 // ../../packages/shared/dist/api/contacts.js
@@ -8085,6 +8103,8 @@ function attributedBodies(message) {
   return toArray(message.attributedBody);
 }
 function messageText(message) {
+  if (isUnsent(message))
+    return "Message deleted";
   const body = attributedBodies(message)[0];
   const raw = body?.string ?? message.text ?? "";
   return raw.replace(/\uFFFC/g, "").replace(/\uFFFD/g, "").trim();
@@ -8094,6 +8114,14 @@ function isReaction(message) {
   if (!type || type === "sticker")
     return false;
   return Boolean(message.associatedMessageGuid);
+}
+function summaryInfo(message) {
+  return message.messageSummaryInfo?.[0];
+}
+function isUnsent(message) {
+  const info = summaryInfo(message);
+  const retracted = info?.retractedParts ?? info?.rp ?? [];
+  return retracted.length > 0 && Boolean(message.dateEdited);
 }
 function chatAddress(chat) {
   const parts2 = chat.guid.split(";");
@@ -11633,6 +11661,8 @@ function decodePayload2(raw, password) {
   } else {
     envelope = raw;
   }
+  if (!envelope || typeof envelope !== "object")
+    return null;
   let data = "data" in envelope ? envelope.data : envelope;
   if (envelope.encrypted === true && typeof data === "string") {
     try {
@@ -11735,6 +11765,16 @@ function deltaWindow(messages) {
   if (after > 0)
     return { kind: "timestamp", after };
   return { kind: "none" };
+}
+function advanceWindow(previous, batch) {
+  const next = deltaWindow(batch);
+  if (previous.kind === "rowId") {
+    return next.kind === "rowId" && next.startRowId > previous.startRowId ? next : previous;
+  }
+  if (previous.kind === "timestamp" && next.kind === "timestamp" && next.after <= previous.after) {
+    return previous;
+  }
+  return next.kind === "none" ? previous : next;
 }
 
 // ../../packages/shared/dist/api/messages.js
@@ -11853,9 +11893,9 @@ async function saveConnection(connection, path = configFile()) {
 import { createHash } from "node:crypto";
 import { chmod as chmod2, mkdir as mkdir2, readFile as readFile2, rename as rename2, unlink as unlink2, writeFile as writeFile2 } from "node:fs/promises";
 import { dirname as dirname2, join as join2 } from "node:path";
-var CACHE_VERSION = 1;
+var CACHE_VERSION = 2;
 function emptyCache() {
-  return { feed: [], contacts: [], contactsUpdatedAt: 0, threads: {} };
+  return { cursor: { kind: "none" }, feed: [], contacts: [], contactsUpdatedAt: 0, threads: {} };
 }
 function cacheFile() {
   return join2(dirname2(configFile()), "cache.json");
@@ -11866,13 +11906,16 @@ function connectionKey(connection) {
 function parseCache(value2, connection) {
   if (!value2 || typeof value2 !== "object") return void 0;
   const candidate = value2;
-  if (candidate.version !== CACHE_VERSION || candidate.connectionKey !== connectionKey(connection) || !Array.isArray(candidate.feed) || !Array.isArray(candidate.contacts) || !candidate.threads || typeof candidate.threads !== "object") {
+  if (candidate.version !== CACHE_VERSION && candidate.version !== 1 || candidate.connectionKey !== connectionKey(connection) || !Array.isArray(candidate.feed) || !Array.isArray(candidate.contacts) || !candidate.threads || typeof candidate.threads !== "object") {
     return void 0;
   }
   const threads = Object.fromEntries(
     Object.entries(candidate.threads).filter((entry) => Array.isArray(entry[1])).slice(-30)
   );
   return {
+    // Older caches mixed socket rows into the feed. Keep them available
+    // offline, then establish a safe cursor from a fresh REST page.
+    cursor: candidate.version === 1 ? { kind: "none" } : candidate.cursor ?? { kind: "none" },
     feed: candidate.feed.slice(0, 750),
     contacts: candidate.contacts,
     contactsUpdatedAt: typeof candidate.contactsUpdatedAt === "number" ? candidate.contactsUpdatedAt : 0,
@@ -11917,8 +11960,8 @@ export {
   ping,
   getServerInfo,
   queryRecentMessages,
-  queryMessagesSinceRowId,
   getChatMessages,
+  queryMessageDelta,
   getContacts,
   resolveSendMethod,
   sendText,
@@ -11934,6 +11977,7 @@ export {
   chatTitle,
   connectSocket,
   deltaWindow,
+  advanceWindow,
   configFile,
   loadConnection,
   saveConnection,

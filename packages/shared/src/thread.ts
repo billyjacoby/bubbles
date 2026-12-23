@@ -39,7 +39,19 @@ export function buildThread(messages: Message[]): ThreadItem[] {
       const { guid } = parseAssociatedGuid(message.associatedMessageGuid);
       if (guid) {
         const list = reactionsByTarget.get(guid) ?? [];
-        list.push(message);
+        // A sender has one active tapback per part. A removal only cancels
+        // that sender's matching reaction, even in a group conversation.
+        const sender = (m: Message) => m.isFromMe ? "me" : m.handleId ?? m.handle?.address;
+        const part = (m: Message) =>
+          m.associatedMessagePart ?? parseAssociatedGuid(m.associatedMessageGuid).part;
+        const type = message.associatedMessageType!;
+        const removing = type.startsWith("-");
+        const index = list.findIndex((prior) =>
+          sender(prior) === sender(message) && part(prior) === part(message) &&
+          (!removing || prior.associatedMessageType === type.slice(1)),
+        );
+        if (index >= 0) list.splice(index, 1);
+        if (!removing) list.push(message);
         reactionsByTarget.set(guid, list);
       }
       continue;

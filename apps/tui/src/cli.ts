@@ -39,9 +39,14 @@ export function resolveConnection(
   saved?: Connection,
 ): Connection | undefined {
   const server = options.server ?? saved?.serverUrl;
-  const password = options.password ?? saved?.password;
-  if (!server || !password) return undefined;
-  return { serverUrl: normalizeServerUrl(server), password };
+  if (!server) return undefined;
+  try {
+    const serverUrl = normalizeServerUrl(server);
+    const password = options.password ?? (serverUrl === saved?.serverUrl ? saved.password : undefined);
+    return password ? { serverUrl, password } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export const HELP = `Bubbles TUI

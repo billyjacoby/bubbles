@@ -88,7 +88,7 @@ export async function request<T>(
       method,
       headers,
       body: payload,
-      signal,
+      signal: signal ?? (formData ? undefined : AbortSignal.timeout(30_000)),
     });
   } catch {
     throw new ApiError(

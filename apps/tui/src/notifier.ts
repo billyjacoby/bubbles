@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { watchFile } from "node:fs";
 import {
+  advanceWindow,
   buildContactIndex,
   chatTitle,
   connectSocket,
@@ -11,7 +12,7 @@ import {
   isReaction,
   lookupContact,
   messageText,
-  queryMessagesSinceRowId,
+  queryMessageDelta,
   queryRecentMessages,
   type Connection,
   type Message,
@@ -106,27 +107,27 @@ if (!connection) {
 
 const cache = await loadCache(connection);
 let contacts = buildContactIndex(cache?.contacts ?? []);
-let syncedFeed = await queryRecentMessages(connection, { limit: 750 }).catch(() => {
+let feed = await queryRecentMessages(connection, { limit: 750 }).catch(() => {
   process.stderr.write("Could not sync messages. Check your connection and server settings.\n");
   process.exit(1);
 });
-let feed = syncedFeed;
-const seen = new Set(syncedFeed.map((message) => message.guid));
+let cursor = deltaWindow(feed);
+const seen = new Set(feed.map((message) => message.guid));
 
-if ((cache?.contacts.length ?? 0) === 0) {
-  void getContacts(connection)
-    .then((items) => {
-      contacts = buildContactIndex(items);
-    })
-    .catch(() => undefined);
+const refreshContacts = async () => {
+  try {
+    contacts = buildContactIndex(await getContacts(connection));
+  } catch {
+    // Keep the last known address book while the server is unavailable.
+  }
+};
+const contactInterval = 6 * 60 * 60_000;
+if (!cache?.contacts.length || Date.now() - cache.contactsUpdatedAt >= contactInterval) {
+  void refreshContacts();
 }
+const contactTimer = setInterval(refreshContacts, contactInterval);
 
-const accept = (message: Message, notify: boolean) => {
-  const isNew = !seen.has(message.guid);
-  seen.add(message.guid);
-  feed = mergeFeed(feed, [message]);
-  if (!notify || !isNew || message.isFromMe || isReaction(message)) return;
-
+const notifyMessage = (message: Message) => {
   const resolveName = (address: string) => lookupContact(contacts, address)?.name;
   const chat = message.chats?.[0];
   const sender = message.handle
@@ -142,21 +143,30 @@ const accept = (message: Message, notify: boolean) => {
   launchNotification(title, notificationBody(message));
 };
 
+const accept = (messages: Message[], notify: boolean) => {
+  if (!messages.length) return;
+  feed = mergeFeed(feed, messages);
+  const pending: Message[] = [];
+  for (const message of messages) {
+    if (notify && !seen.has(message.guid) && !message.isFromMe && !isReaction(message)) {
+      pending.push(message);
+    }
+    seen.add(message.guid);
+  }
+  // Retain several feed windows for socket echoes without growing forever.
+  while (seen.size > 3000) seen.delete(seen.values().next().value!);
+  if (pending.length > 5) launchNotification("Bubbles", `${pending.length} new messages`);
+  else pending.forEach(notifyMessage);
+};
+
 let polling = false;
 const poll = async () => {
   if (polling) return;
   polling = true;
   try {
-    const window = deltaWindow(syncedFeed);
-    const incoming =
-      window.kind === "rowId"
-        ? await queryMessagesSinceRowId(connection, window.startRowId, { limit: 500 })
-        : await queryRecentMessages(connection, {
-            after: window.kind === "timestamp" ? window.after : undefined,
-            limit: 750,
-          });
-    syncedFeed = mergeFeed(syncedFeed, incoming);
-    for (const message of [...incoming].reverse()) accept(message, true);
+    const incoming = await queryMessageDelta(connection, cursor);
+    accept(incoming.reverse(), true);
+    cursor = advanceWindow(cursor, incoming);
   } catch {
     process.stderr.write("Message sync failed. Retrying.\n");
   } finally {
@@ -169,13 +179,14 @@ const socket = connectSocket(connection, {
     process.stdout.write(connected ? "Connected\n" : "Disconnected\n");
     if (connected) void poll();
   },
-  onNewMessage: (message) => accept(message, true),
-  onUpdatedMessage: (message) => accept(message, false),
+  onNewMessage: (message) => accept([message], true),
+  onUpdatedMessage: (message) => accept([message], false),
 });
 
 const timer = setInterval(() => void poll(), POLL_INTERVAL);
 const stop = () => {
   clearInterval(timer);
+  clearInterval(contactTimer);
   socket.disconnect();
   process.exit(0);
 };

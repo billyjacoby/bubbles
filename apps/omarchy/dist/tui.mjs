@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { createRequire as __bubblesCreateRequire } from "node:module"; const require = __bubblesCreateRequire(import.meta.url);
 import {
+  advanceWindow,
   buildContactIndex,
   chatService,
   chatTitle,
   connectSocket,
   conversationChat,
-  deltaWindow,
   deriveConversations,
   emptyCache,
   formatTime,
@@ -20,13 +20,13 @@ import {
   messageText,
   normalizeServerUrl,
   ping,
-  queryMessagesSinceRowId,
+  queryMessageDelta,
   queryRecentMessages,
   resolveSendMethod,
   saveCache,
   saveConnection,
   sendText
-} from "./chunk-5RZJSYGZ.mjs";
+} from "./chunk-4Q2I5OCU.mjs";
 import {
   require_react,
   require_react_reconciler,
@@ -8946,9 +8946,14 @@ function parseCli(argv) {
 }
 function resolveConnection(options2, saved) {
   const server = options2.server ?? saved?.serverUrl;
-  const password = options2.password ?? saved?.password;
-  if (!server || !password) return void 0;
-  return { serverUrl: normalizeServerUrl(server), password };
+  if (!server) return void 0;
+  try {
+    const serverUrl = normalizeServerUrl(server);
+    const password = options2.password ?? (serverUrl === saved?.serverUrl ? saved.password : void 0);
+    return password ? { serverUrl, password } : void 0;
+  } catch {
+    return void 0;
+  }
 }
 var HELP = `Bubbles TUI
 
@@ -8978,6 +8983,24 @@ var import_react32 = __toESM(require_react(), 1);
 
 // ../tui/src/app.tsx
 var import_react30 = __toESM(require_react(), 1);
+
+// ../tui/src/drafts.ts
+var blankDraft = { text: "", failed: [] };
+function changeDraft(drafts, guid, edit) {
+  const next = new Map(drafts);
+  const draft = edit(next.get(guid) ?? blankDraft);
+  if (draft.text || draft.failed.length) next.set(guid, draft);
+  else next.delete(guid);
+  return next;
+}
+function restoreFailed(draft, body) {
+  return draft.text ? { ...draft, failed: [...draft.failed, body] } : { ...draft, text: body };
+}
+function cycleFailed(draft) {
+  const [text, ...rest] = draft.failed;
+  if (!text) return draft;
+  return { text, failed: draft.text ? [...rest, draft.text] : rest };
+}
 
 // ../tui/src/use-mouse.ts
 var import_react29 = __toESM(require_react(), 1);
@@ -9072,7 +9095,7 @@ function mergeThread(current, incoming) {
   }
   return [...byGuid.values()].sort(
     (a, b) => (a.dateCreated ?? 0) - (b.dateCreated ?? 0)
-  );
+  ).slice(-500);
 }
 function App2({
   connection,
@@ -9083,7 +9106,6 @@ function App2({
   const startingCache = initialCacheRef.current;
   const cacheRef = (0, import_react30.useRef)(startingCache);
   const feedRef = (0, import_react30.useRef)(startingCache.feed);
-  const syncedFeedRef = (0, import_react30.useRef)(startingCache.feed);
   const saveQueueRef = (0, import_react30.useRef)(Promise.resolve());
   const selectedGuidRef = (0, import_react30.useRef)(void 0);
   const refreshingRef = (0, import_react30.useRef)(false);
@@ -9098,12 +9120,12 @@ function App2({
   const [selectedGuid, setSelectedGuid] = (0, import_react30.useState)(
     startingConversationsRef.current[0]?.chat.guid
   );
-  const [messages, setMessages] = (0, import_react30.useState)([]);
+  const [threads, setThreads] = (0, import_react30.useState)(startingCache.threads);
   const [contacts, setContacts] = (0, import_react30.useState)(
     () => buildContactIndex(startingCache.contacts)
   );
   const [privateApi, setPrivateApi] = (0, import_react30.useState)(false);
-  const [draft, setDraft] = (0, import_react30.useState)("");
+  const [drafts, setDrafts] = (0, import_react30.useState)(() => /* @__PURE__ */ new Map());
   const [focusedPane, setFocusedPane] = (0, import_react30.useState)("conversations");
   const [messageOffset, setMessageOffset] = (0, import_react30.useState)(0);
   const [busy, setBusy] = (0, import_react30.useState)(startingCache.feed.length === 0);
@@ -9124,16 +9146,26 @@ function App2({
   );
   const selectedChat = selectedConversation ? conversationChat(selectedConversation) : void 0;
   selectedGuidRef.current = selectedChat?.guid;
+  const messages = selectedChat ? threads[selectedChat.guid] ?? [] : [];
+  const composer = selectedChat ? drafts.get(selectedChat.guid) ?? blankDraft : blankDraft;
+  const draft = composer.text;
+  const editDraft = (edit) => {
+    if (!selectedChat) return;
+    setDrafts((all) => changeDraft(all, selectedChat.guid, (old) => ({ ...old, text: edit(old.text) })));
+  };
   const updateCache = (0, import_react30.useCallback)(
     (update) => {
       const next = update(cacheRef.current);
       cacheRef.current = next;
-      saveQueueRef.current = saveQueueRef.current.catch(() => void 0).then(() => saveCache(connection, next)).catch(() => void 0);
+      setThreads(next.threads);
+      saveQueueRef.current = saveQueueRef.current.catch(() => void 0).then(() => next === cacheRef.current ? saveCache(connection, next) : void 0).catch(() => void 0);
     },
     [connection]
   );
   const acceptFeed = (0, import_react30.useCallback)(
-    (incoming, replace = false) => {
+    (incoming, source = "live") => {
+      const replace = source === "refresh";
+      if (!incoming.length && (!replace || !feedRef.current.length)) return;
       const next = replace ? [...incoming].sort((a, b) => (b.dateCreated ?? 0) - (a.dateCreated ?? 0)).slice(0, 750) : mergeFeed(feedRef.current, incoming);
       feedRef.current = next;
       setConversations(deriveConversations(next));
@@ -9146,18 +9178,15 @@ function App2({
           byChat.set(chat.guid, group);
         }
       }
-      const activeMessages = activeGuid ? byChat.get(activeGuid) : void 0;
-      if (activeMessages?.length) {
-        setMessages((current) => mergeThread(current, activeMessages));
-      }
       updateCache((cache3) => {
-        const threads = { ...cache3.threads };
+        const threads2 = { ...cache3.threads };
         for (const [guid, chatMessages] of byChat) {
-          if (threads[guid] || guid === activeGuid) {
-            threads[guid] = mergeThread(threads[guid] ?? [], chatMessages);
+          if (threads2[guid] || guid === activeGuid) {
+            threads2[guid] = mergeThread(threads2[guid] ?? [], chatMessages);
           }
         }
-        return { ...cache3, feed: next, threads };
+        const cursor = source !== "live" ? advanceWindow(replace ? { kind: "none" } : cache3.cursor, incoming) : cache3.cursor;
+        return { ...cache3, cursor, feed: next, threads: threads2 };
       });
     },
     [updateCache]
@@ -9174,30 +9203,10 @@ function App2({
       do {
         refreshQueuedRef.current = false;
         forceRefreshQueuedRef.current = false;
-        const window = nextForceFull ? { kind: "none" } : deltaWindow(syncedFeedRef.current);
-        let incoming = [];
-        const replace = nextForceFull || window.kind === "none";
-        if (window.kind === "rowId") {
-          let offset = 0;
-          let page;
-          do {
-            page = await queryMessagesSinceRowId(connection, window.startRowId, {
-              offset,
-              limit: 500
-            });
-            incoming.push(...page);
-            offset += page.length;
-          } while (page.length === 500 && offset < 5e3);
-        } else if (window.kind === "timestamp") {
-          incoming = await queryRecentMessages(connection, {
-            after: window.after,
-            limit: 750
-          });
-        } else {
-          incoming = await queryRecentMessages(connection, { limit: 750 });
-        }
-        syncedFeedRef.current = replace ? mergeFeed([], incoming) : mergeFeed(syncedFeedRef.current, incoming);
-        acceptFeed(incoming, replace);
+        const cursor = cacheRef.current.cursor;
+        const replace = nextForceFull || cursor.kind === "none";
+        const incoming = replace ? await queryRecentMessages(connection, { limit: 750 }) : await queryMessageDelta(connection, cursor);
+        acceptFeed(incoming, replace ? "refresh" : "delta");
         setStatus(
           incoming.length > 0 ? `synced \xB7 ${incoming.length} new` : "up to date"
         );
@@ -9215,14 +9224,14 @@ function App2({
   const loadThread = (0, import_react30.useCallback)(
     async (guid) => {
       try {
-        const next = await getChatMessages(connection, guid, { limit: 100 });
-        const sorted = [...next].sort(
-          (a, b) => (a.dateCreated ?? 0) - (b.dateCreated ?? 0)
+        const snapshot = new Map(
+          cacheRef.current.threads[guid]?.map((message) => [message.guid, message])
         );
-        if (selectedGuidRef.current === guid) {
-          setMessages((current) => mergeThread(sorted, current));
-        }
+        const next = await getChatMessages(connection, guid, { limit: 100 });
         updateCache((cache3) => {
+          const current = cache3.threads[guid] ?? [];
+          const changed = current.filter((m) => snapshot.get(m.guid) !== m);
+          const refreshed = mergeThread(mergeThread(current, next), changed);
           const retained = Object.fromEntries(
             Object.entries(cache3.threads).filter(([key]) => key !== guid).slice(-29)
           );
@@ -9230,7 +9239,7 @@ function App2({
             ...cache3,
             threads: {
               ...retained,
-              [guid]: mergeThread(sorted, cache3.threads[guid] ?? [])
+              [guid]: refreshed
             }
           };
         });
@@ -9270,9 +9279,8 @@ function App2({
   (0, import_react30.useEffect)(() => {
     if (selectedChat) {
       setMessageOffset(0);
-      setMessages(cacheRef.current.threads[selectedChat.guid] ?? []);
       void loadThread(selectedChat.guid);
-    } else setMessages([]);
+    }
   }, [loadThread, selectedChat?.guid]);
   (0, import_react30.useEffect)(() => {
     const socket = connectSocket(connection, {
@@ -9286,18 +9294,23 @@ function App2({
       },
       onUpdatedMessage: (message) => {
         if (message.chats?.length) acceptFeed([message]);
-        else void loadConversations();
+        else {
+          const known = feedRef.current.find((m) => m.guid === message.guid);
+          if (known?.chats?.length) acceptFeed([{ ...known, ...message, chats: known.chats }]);
+          else if (selectedGuidRef.current) void loadThread(selectedGuidRef.current);
+        }
       },
       onChatsChanged: () => void loadConversations(true)
     });
     return () => {
       socket.disconnect();
     };
-  }, [acceptFeed, connection, loadConversations]);
+  }, [acceptFeed, connection, loadConversations, loadThread]);
   const send = (0, import_react30.useCallback)(async () => {
     const body = draft.trim();
     if (!body || !selectedChat) return;
-    setDraft("");
+    const guid = selectedChat.guid;
+    setDrafts((all) => changeDraft(all, guid, (old) => ({ ...old, text: "" })));
     setStatus("sending\u2026");
     try {
       const sent = await sendText(connection, {
@@ -9310,7 +9323,7 @@ function App2({
       void loadConversations();
       setStatus("sent");
     } catch (error) {
-      setDraft(body);
+      setDrafts((all) => changeDraft(all, guid, (old) => restoreFailed(old, body)));
       setStatus(error instanceof Error ? error.message : "send failed");
     }
   }, [acceptFeed, connection, draft, loadConversations, loadThread, privateApi, selectedChat]);
@@ -9329,11 +9342,14 @@ function App2({
     if (composing) {
       if (key.escape) return setFocusedPane("messages");
       if (key.return) return void send();
+      if (key.ctrl && input === "r" && selectedChat) {
+        return setDrafts((all) => changeDraft(all, selectedChat.guid, cycleFailed));
+      }
       if (key.backspace || key.delete) {
-        return setDraft((value) => Array.from(value).slice(0, -1).join(""));
+        return editDraft((value) => Array.from(value).slice(0, -1).join(""));
       }
       if (!key.ctrl && !key.meta && input && !new RegExp("\\p{C}", "u").test(input)) {
-        setDraft((value) => value + input);
+        editDraft((value) => value + input);
       }
       return;
     }
@@ -9534,7 +9550,7 @@ function App2({
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { children: draft }),
       composing && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { inverse: true, children: " " })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { color: MUTED, children: " tab/\u2190\u2192/hl switch \xB7 \u2191\u2193/jk navigate \xB7 enter/i compose \xB7 r refresh \xB7 q quit" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { color: composer.failed.length ? "yellow" : MUTED, children: composer.failed.length ? " Unsent drafts \xB7 Ctrl+R in composer to switch drafts" : " tab/\u2190\u2192/hl switch \xB7 \u2191\u2193/jk navigate \xB7 enter/i compose \xB7 r refresh \xB7 q quit" })
   ] });
 }
 
@@ -9550,6 +9566,10 @@ function Onboarding({ initial, onConnected }) {
   const [field, setField] = (0, import_react31.useState)("server");
   const [server, setServer] = (0, import_react31.useState)(initial?.serverUrl ?? "");
   const [password, setPassword] = (0, import_react31.useState)(initial?.password ?? "");
+  const editServer = (update) => {
+    setServer(update);
+    setPassword("");
+  };
   const [status, setStatus] = (0, import_react31.useState)("Enter your BlueBubbles connection details.");
   const [submitting, setSubmitting] = (0, import_react31.useState)(false);
   const submit = async () => {
@@ -9604,12 +9624,12 @@ function Onboarding({ initial, onConnected }) {
     }
     if (key.backspace || key.delete) {
       const trimLast = (value) => Array.from(value).slice(0, -1).join("");
-      if (field === "server") setServer(trimLast);
+      if (field === "server") editServer(trimLast);
       else setPassword(trimLast);
       return;
     }
     if (printable(input) && !key.ctrl && !key.meta) {
-      if (field === "server") setServer((value) => value + input);
+      if (field === "server") editServer((value) => value + input);
       else setPassword((value) => value + input);
     }
   });
@@ -9669,7 +9689,7 @@ if (options.help) {
       {
         initialConnection,
         initialCache,
-        onboardingDefaults: candidate
+        onboardingDefaults: candidate ?? { serverUrl: options.server ?? saved?.serverUrl }
       }
     )
   );

@@ -58,6 +58,7 @@ export function attributedBodies(message: Message): AttributedBody[] {
  * are stripped.
  */
 export function messageText(message: Message): string {
+  if (isUnsent(message)) return "Message deleted";
   const body = attributedBodies(message)[0];
   const raw = body?.string ?? message.text ?? "";
   return raw.replace(/\uFFFC/g, "").replace(/\uFFFD/g, "").trim();

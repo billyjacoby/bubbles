@@ -28,7 +28,7 @@ if (options.help) {
     <Root
       initialConnection={initialConnection}
       initialCache={initialCache}
-      onboardingDefaults={candidate}
+      onboardingDefaults={candidate ?? { serverUrl: options.server ?? saved?.serverUrl }}
     />,
   );
 }

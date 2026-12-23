@@ -23,6 +23,11 @@ export function Onboarding({ initial, onConnected }: OnboardingProps) {
   const [field, setField] = useState<"server" | "password">("server");
   const [server, setServer] = useState(initial?.serverUrl ?? "");
   const [password, setPassword] = useState(initial?.password ?? "");
+  // Never carry a prefilled secret over to a different server.
+  const editServer = (update: (value: string) => string) => {
+    setServer(update);
+    setPassword("");
+  };
   const [status, setStatus] = useState("Enter your BlueBubbles connection details.");
   const [submitting, setSubmitting] = useState(false);
 
@@ -81,12 +86,12 @@ export function Onboarding({ initial, onConnected }: OnboardingProps) {
     }
     if (key.backspace || key.delete) {
       const trimLast = (value: string) => Array.from(value).slice(0, -1).join("");
-      if (field === "server") setServer(trimLast);
+      if (field === "server") editServer(trimLast);
       else setPassword(trimLast);
       return;
     }
     if (printable(input) && !key.ctrl && !key.meta) {
-      if (field === "server") setServer((value) => value + input);
+      if (field === "server") editServer((value) => value + input);
       else setPassword((value) => value + input);
     }
   });

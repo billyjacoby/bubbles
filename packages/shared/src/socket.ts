@@ -33,6 +33,8 @@ export function decodePayload<T>(raw: unknown, password: string): T | null {
     envelope = raw as ServerPayload;
   }
 
+  if (!envelope || typeof envelope !== "object") return null;
+
   // Legacy payloads have no `data` wrapper — the envelope *is* the payload.
   let data: unknown = "data" in envelope ? envelope.data : envelope;
 

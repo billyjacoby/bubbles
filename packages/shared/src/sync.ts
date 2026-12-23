@@ -67,3 +67,15 @@ export function deltaWindow(messages: Message[]): DeltaWindow {
 
   return { kind: "none" };
 }
+
+/** Only completed REST batches may advance the durable cursor. */
+export function advanceWindow(previous: DeltaWindow, batch: Message[]): DeltaWindow {
+  const next = deltaWindow(batch);
+  if (previous.kind === "rowId") {
+    return next.kind === "rowId" && next.startRowId > previous.startRowId ? next : previous;
+  }
+  if (previous.kind === "timestamp" && next.kind === "timestamp" && next.after <= previous.after) {
+    return previous;
+  }
+  return next.kind === "none" ? previous : next;
+}

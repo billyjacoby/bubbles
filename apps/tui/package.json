@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "notify": "node dist/notifier.js",
+    "test": "tsx --test test/*.test.mjs",
     "lint": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

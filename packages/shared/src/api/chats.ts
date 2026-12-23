@@ -1,3 +1,4 @@
+import type { DeltaWindow } from "../sync.js";
 import { requestData, request } from "./client.js";
 import type { Chat, Connection, Message, ServerInfo } from "../types.js";
 
@@ -29,8 +30,8 @@ export const MESSAGE_WITH = [
   "message.payloadData",
 ] as const;
 
-export async function ping(conn: Connection): Promise<boolean> {
-  const data = await requestData<{ message?: string } | string>(conn, "/ping");
+export async function ping(conn: Connection, signal?: AbortSignal): Promise<boolean> {
+  const data = await requestData<{ message?: string } | string>(conn, "/ping", { signal });
   const message = typeof data === "string" ? data : data?.message;
   return message === "pong";
 }
@@ -179,4 +180,26 @@ export function setTyping(
   return requestData(conn, `/chat/${encodeURIComponent(guid)}/typing`, {
     method: typing ? "POST" : "DELETE",
   });
+}
+
+/**
+ * Read a complete catch-up before the caller commits its cursor. The API
+ * returns newest first, so committing a partial result would skip older rows.
+ */
+export async function queryMessageDelta(conn: Connection, window: DeltaWindow): Promise<Message[]> {
+  const limit = 500;
+  const messages = new Map<string, Message>();
+  for (let offset = 0; ; offset += limit) {
+    const page = window.kind === "rowId"
+      ? await queryMessagesSinceRowId(conn, window.startRowId, { offset, limit })
+      : await queryRecentMessages(conn, {
+          after: window.kind === "timestamp" ? window.after : undefined,
+          offset,
+          limit,
+        });
+    const previousSize = messages.size;
+    for (const message of page) messages.set(message.guid, message);
+    if (page.length < limit) return [...messages.values()];
+    if (messages.size === previousSize) throw new Error("Message pagination made no progress.");
+  }
 }
