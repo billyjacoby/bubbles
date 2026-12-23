@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
+import { watchFile } from "node:fs";
 import {
   buildContactIndex,
   chatTitle,
@@ -12,10 +13,11 @@ import {
   messageText,
   queryMessagesSinceRowId,
   queryRecentMessages,
+  type Connection,
   type Message,
 } from "@bubbles/shared";
 import { loadCache } from "./cache.js";
-import { loadConnection } from "./config.js";
+import { configFile, loadConnection } from "./config.js";
 
 const POLL_INTERVAL = 10_000;
 
@@ -71,7 +73,32 @@ function launchNotification(title: string, body: string): void {
   child.unref();
 }
 
-const connection = await loadConnection();
+// A supervised listener can start before onboarding. Watch the path, including
+// atomic replacements, and let the supervisor restart us when accounts change.
+async function listenerConnection() {
+  if (!process.argv.includes("--watch-config")) return loadConnection();
+  const path = configFile();
+  let active: Connection | undefined;
+  return new Promise<Connection>((resolve) => {
+    const check = async () => {
+      const next = await loadConnection(path);
+      if (!active) {
+        if (next) {
+          active = next;
+          resolve(next);
+        } else {
+          process.stdout.write("Setup required\n");
+        }
+      } else if (active.serverUrl !== next?.serverUrl || active.password !== next?.password) {
+        process.exit(0);
+      }
+    };
+    watchFile(path, { interval: 2000 }, check);
+    void check();
+  });
+}
+
+const connection = await listenerConnection();
 if (!connection) {
   process.stderr.write("Bubbles is not configured. Run bubbles-tui --setup first.\n");
   process.exit(1);
@@ -79,7 +106,10 @@ if (!connection) {
 
 const cache = await loadCache(connection);
 let contacts = buildContactIndex(cache?.contacts ?? []);
-let syncedFeed = await queryRecentMessages(connection, { limit: 750 });
+let syncedFeed = await queryRecentMessages(connection, { limit: 750 }).catch(() => {
+  process.stderr.write("Could not sync messages. Check your connection and server settings.\n");
+  process.exit(1);
+});
 let feed = syncedFeed;
 const seen = new Set(syncedFeed.map((message) => message.guid));
 
@@ -127,10 +157,8 @@ const poll = async () => {
           });
     syncedFeed = mergeFeed(syncedFeed, incoming);
     for (const message of [...incoming].reverse()) accept(message, true);
-  } catch (error) {
-    process.stderr.write(
-      `Message sync failed: ${error instanceof Error ? error.message : "unknown error"}\n`,
-    );
+  } catch {
+    process.stderr.write("Message sync failed. Retrying.\n");
   } finally {
     polling = false;
   }

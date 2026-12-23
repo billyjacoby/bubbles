@@ -6,38 +6,32 @@ BarWidget {
   id: root
   moduleName: "billyjacoby.bubbles"
 
-  property var bubblesService: null
-
-  function bindService() {
-    if (bubblesService) return
-    var host = bar && bar.shell ? bar.shell : null
-    if (!host || typeof host.serviceFor !== "function") return
-    bubblesService = host.serviceFor("billyjacoby.bubbles")
+  readonly property var bubblesService: {
+    const host = bar ? bar.shell : null
+    return host && typeof host.serviceFor === "function" ? host.serviceFor(moduleName) : null
   }
-
-  readonly property bool connected:
-    bubblesService ? bubblesService.connected === true : false
+  readonly property string status: bubblesService ? bubblesService.status : "Connecting"
   readonly property string pluginDirectory:
-    Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "")
+    decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, ""))
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
-
-  onBarChanged: bindService()
-
-  Timer {
-    interval: 250
-    running: root.bubblesService === null
-    repeat: true
-    onTriggered: root.bindService()
-  }
+  implicitWidth: vertical ? barSize : button.implicitWidth
+  implicitHeight: vertical ? button.implicitHeight : barSize
 
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     text: "\uf075"
-    tooltipText: root.connected ? "Bubbles · messages live" : "Bubbles · reconnecting"
+    opacity: root.status === "Connected" ? 1 : 0.65
+    tooltipText: {
+      switch (root.status) {
+        case "Setup required": return "Bubbles · click to set up BlueBubbles"
+        case "Connected": return "Bubbles · messages live"
+        case "Retrying": return "Bubbles · sync failed · right-click to retry"
+        case "Disconnected": return "Bubbles · reconnecting · right-click to retry"
+        default: return "Bubbles · connecting"
+      }
+    }
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {

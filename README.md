@@ -8,7 +8,43 @@ The goal is a deliberately small surface: a handful of typed modules that map
 directly onto the BlueBubbles REST API and socket.io feed, so features are easy
 to add without unpicking layers of abstraction.
 
-## Getting started
+## Omarchy plugin
+
+![Bubbles running in a terminal with fictional group messages](preview.png)
+
+Install the [AGPL-3.0-only](LICENSE) plugin on Omarchy with Quickshell, Node.js
+20+, Bash, coreutils, `jq`, `hyprctl`, and `xdg-terminal-exec`. You need a
+reachable BlueBubbles server. The plugin includes the terminal client and
+notification listener. You can skip the web setup and pnpm commands below.
+
+```bash
+omarchy plugin add https://github.com/billyjacoby/bubbles.git --enable
+```
+
+Click the bar icon or search for **Bubbles** with Super+Space. Enter your
+server URL and password once. The listener picks up the saved connection,
+including later changes from `bubbles-tui --setup`. Notifications show sender
+and message text even when the terminal is closed. Click a notification to
+open or focus Bubbles. Right-click the bar icon to reconnect.
+
+To update an existing Git installation, run
+`omarchy plugin update billyjacoby.bubbles`. Quit and reopen any running
+Bubbles terminal to use the new version.
+
+To remove the plugin and its launcher links, quit Bubbles and run
+
+```bash
+omarchy plugin disable billyjacoby.bubbles
+~/.config/omarchy/plugins/billyjacoby.bubbles/apps/omarchy/bin/install-launcher --remove
+omarchy plugin remove billyjacoby.bubbles
+```
+
+This preserves credentials and cached messages in
+`${XDG_CONFIG_HOME:-$HOME/.config}/bubbles`, shared with the standalone TUI.
+See the [plugin guide](apps/omarchy/README.md) for launcher paths, privacy,
+and troubleshooting.
+
+## Getting started with the web client
 
 ```bash
 pnpm install
@@ -79,12 +115,6 @@ executable that accepts the notification title and body as its first two
 arguments to integrate another desktop shell. A 10-second incremental sync
 backs up the live Socket.IO connection so brief disconnects do not leave the
 conversation list stale.
-
-Omarchy users can install the repository as a native shell plugin with
-`omarchy plugin add https://github.com/billyjacoby/bubbles.git --enable`. The
-plugin owns the background listener, integrates notifications with the shell,
-and adds a bar launcher that focuses an existing TUI window. See
-[`apps/omarchy/README.md`](apps/omarchy/README.md) for details.
 
 The TUI caches its conversation feed, contacts, and recently opened threads in
 the same platform user-config directory as its credentials. Cached content

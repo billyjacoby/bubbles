@@ -4,23 +4,21 @@ set -euo pipefail
 
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 plugin_dir=$(cd -- "$(dirname -- "$script_path")/.." && pwd)
-window_address=$(hyprctl clients -j | jq -r '
-  map(select(
-    .class == "bubbles-tui"
-    or .initialClass == "bubbles-tui"
-    or .title == "Bubbles"
-  ))
-  | first
-  | .address // empty
-')
 
-if [[ $window_address =~ ^0x[0-9a-fA-F]+$ ]]; then
-  exec hyprctl eval \
-    "hl.dispatch(hl.dsp.focus({ window = \"address:$window_address\" }))"
+if (( $# == 0 )); then
+  window_address=$(hyprctl clients -j | jq -r '
+    first(.[] | select(.class == "bubbles-tui" or .initialClass == "bubbles-tui"))
+    | .address // empty
+  ')
+  if [[ $window_address =~ ^0x[0-9a-fA-F]+$ ]]; then
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$window_address\" })" >/dev/null 2>&1 ||
+      exec hyprctl dispatch focuswindow "address:$window_address"
+    exit 0
+  fi
 fi
 
 exec xdg-terminal-exec \
   --app-id=bubbles-tui \
   --title=Bubbles \
   --dir="$plugin_dir" \
-  -- node "$plugin_dir/dist/tui.mjs"
+  -- node "$plugin_dir/dist/tui.mjs" "$@"

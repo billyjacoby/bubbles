@@ -13,18 +13,19 @@ Item {
   property var barWidgetRegistry: null
   property string omarchyPath: ""
 
-  property bool connected: false
+  property string status: "Connecting"
   readonly property bool running: listener.running
   readonly property string pluginDirectory:
-    Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "")
+    decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, ""))
   readonly property string listenCommand: pluginDirectory + "bin/listen"
 
   function start() {
+    restartTimer.stop()
     if (!listener.running) listener.running = true
   }
 
   function restart() {
-    connected = false
+    status = "Connecting"
     if (listener.running) {
       restartAfterStop = true
       listener.running = false
@@ -41,8 +42,9 @@ Item {
 
     stdout: SplitParser {
       onRead: function(line) {
-        if (line.indexOf("Connected") !== -1) root.connected = true
-        else if (line.indexOf("Disconnected") !== -1) root.connected = false
+        if (line === "Connected" || line === "Disconnected" || line === "Setup required")
+          root.status = line
+        if (line === "Connected") restartTimer.interval = 5000
       }
     }
 
@@ -52,12 +54,14 @@ Item {
       }
     }
 
-    onExited: function() {
-      root.connected = false
-      if (root.restartAfterStop) {
+    onExited: function(exitCode) {
+      if (root.restartAfterStop || exitCode === 0) {
+        root.status = "Connecting"
+        restartTimer.interval = 5000
         root.restartAfterStop = false
         Qt.callLater(root.start)
       } else {
+        root.status = "Retrying"
         restartTimer.restart()
       }
     }
@@ -67,7 +71,10 @@ Item {
     id: restartTimer
     interval: 5000
     repeat: false
-    onTriggered: root.start()
+    onTriggered: {
+      interval = Math.min(interval * 2, 60000)
+      root.start()
+    }
   }
 
   Component.onCompleted: start()

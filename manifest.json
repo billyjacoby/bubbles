@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "billyjacoby.bubbles",
   "name": "Bubbles",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Billy Jacoby",
   "license": "AGPL-3.0-only",
   "description": "A terminal BlueBubbles client with native Omarchy notifications.",

@@ -6,9 +6,11 @@ plugin_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 title=${1:-Bubbles}
 body=${2:-New message}
 
+# A contact name or message can itself be an Omarchy option.
+if [[ $title == -* ]]; then title="Bubbles · $title"; fi
+if [[ $body == -* ]]; then body=" $body"; fi
 exec omarchy notification send \
   --app-name Bubbles \
   --urgency normal \
-  "$title" \
-  "$body" \
-  --exec "$plugin_dir/bin/open"
+  "$title" "$body" \
+  --exec bash "$plugin_dir/bin/open"

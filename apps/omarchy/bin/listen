@@ -9,4 +9,4 @@ if ! "$plugin_dir/bin/install-launcher"; then
   printf 'Could not register the Bubbles application launcher.\n' >&2
 fi
 
-exec node "$plugin_dir/dist/notifier.mjs"
+exec node "$plugin_dir/dist/notifier.mjs" --watch-config
